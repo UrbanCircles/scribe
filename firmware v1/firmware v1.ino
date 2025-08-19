@@ -19,6 +19,8 @@ void setInverse(bool enable);
 void printLine(String line);
 void advancePaper(int lines);
 void printWrappedUpsideDown(String text);
+String replaceUmlauts(String text); // umlaut replacement
+void ensureUpsideDown();             // NEW: force upside-down mode each job
 
 // === WiFi Configuration ===
 const char* ssid = "Your WIFI name";
@@ -142,7 +144,7 @@ void handleRoot() {
   <script defer>
     function handleInput(el) {
       const counter = document.getElementById('char-counter');
-      const remaining = 200 - el.value.length;
+      const remaining = 250 - el.value.length;
       counter.textContent = `${remaining} characters left`;
       counter.classList.toggle('text-red-500', remaining <= 20);
     }
@@ -173,12 +175,12 @@ void handleRoot() {
   </script>
 </head>
 <body class="flex flex-col min-h-screen justify-between items-center py-12 px-4 font-sans">
-  <main class="w-full max-w-md text-center">
+  <main class="w-full max-w-md text center">
     <h1 class="text-3xl font-semibold mb-10 text-gray-900 tracking-tight">Life Receipt:</h1>
     <form id="receipt-form" onsubmit="handleSubmit(event)" action="/submit" method="post" class="bg-white shadow-2xl rounded-3xl p-8 space-y-6 border border-gray-100">
       <textarea
         name="message"
-        maxlength="200"
+        maxlength="250"
         oninput="handleInput(this)"
         onkeypress="handleKeyPress(event)"
         placeholder="Type your receipt…"
@@ -187,7 +189,7 @@ void handleRoot() {
         required
         autofocus
       ></textarea>
-      <div id="char-counter" class="text-sm text-gray-500 text-right">200 characters left</div>
+      <div id="char-counter" class="text-sm text-gray-500 text-right">250 characters left</div>
       <button type="submit" class="w-full bg-gray-900 hover:bg-gray-800 text-white py-3 rounded-xl font-medium transition-all duration-200 hover:scale-[1.02] hover:shadow-lg">
         Send
       </button>
@@ -340,15 +342,29 @@ void initializePrinter() {
   
   // Enable 180° rotation (which also reverses the line order)
   printer.write(0x1B); printer.write('{'); printer.write(0x01); // ESC { 1
+
+  // Prime a newline so the first real command/char isn't dropped
+  printer.write('\n');
+  delay(20);
   
   Serial.println("Printer initialized");
 }
 
+// Force upside-down mode; resend cmd to survive dropped first byte
+void ensureUpsideDown() {
+  printer.write(0x1B); printer.write('{'); printer.write(0x01); // ESC { 1
+  delay(10);
+}
+
 void printReceipt() {
+  ensureUpsideDown(); // ensure orientation before each job
   Serial.println("Printing receipt...");
   
   // Print wrapped message first (appears at bottom after rotation)
   printWrappedUpsideDown(currentReceipt.message);
+  
+  // Insert a blank line before the date for an easier tear line
+  printLine(""); // blank line
   
   // Print header last (appears at top after rotation)
   setInverse(true);
@@ -362,6 +378,7 @@ void printReceipt() {
 }
 
 void printServerInfo() {
+  ensureUpsideDown(); // ensure orientation before this job
   Serial.println("=== Server Info ===");
   Serial.print("Local IP: ");
   Serial.println(WiFi.localIP());
@@ -389,6 +406,8 @@ void setInverse(bool enable) {
 }
 
 void printLine(String line) {
+  // Replace umlauts before printing (German to ASCII workaround)
+  line = replaceUmlauts(line);
   printer.println(line);
 }
 
@@ -398,26 +417,67 @@ void advancePaper(int lines) {
   }
 }
 
+// Updated text wrapping with explicit newline handling and CR/LF normalization
 void printWrappedUpsideDown(String text) {
+  // Normalize line endings to '\n' to handle Windows/Mac inputs
+  text.replace("\r\n", "\n");
+  text.replace("\r", "\n");
+
+  // Apply umlaut workaround
+  text = replaceUmlauts(text);
+
   String lines[100];
   int lineCount = 0;
-  
+
+  // First split the incoming text by explicit newline characters
+  int nlIndex = text.indexOf('\n');
+  while (nlIndex != -1) {
+    String oneLine = text.substring(0, nlIndex);
+    text = text.substring(nlIndex + 1);
+
+    // Wrap this single logical line
+    while (oneLine.length() > 0) {
+      if (oneLine.length() <= maxCharsPerLine) {
+        lines[lineCount++] = oneLine;
+        break;
+      }
+      int lastSpace = oneLine.lastIndexOf(' ', maxCharsPerLine);
+      if (lastSpace == -1) lastSpace = maxCharsPerLine;
+      lines[lineCount++] = oneLine.substring(0, lastSpace);
+      oneLine = oneLine.substring(lastSpace);
+      oneLine.trim();
+    }
+
+    nlIndex = text.indexOf('\n');
+  }
+
+  // Wrap the remaining text after the last newline
   while (text.length() > 0) {
-    int breakIndex = maxCharsPerLine;
     if (text.length() <= maxCharsPerLine) {
       lines[lineCount++] = text;
       break;
     }
-    
     int lastSpace = text.lastIndexOf(' ', maxCharsPerLine);
     if (lastSpace == -1) lastSpace = maxCharsPerLine;
-    
     lines[lineCount++] = text.substring(0, lastSpace);
     text = text.substring(lastSpace);
     text.trim();
   }
-  
+
+  // Print in reverse order to achieve upside-down final layout
   for (int i = lineCount - 1; i >= 0; i--) {
     printLine(lines[i]);
   }
+}
+
+// === umlaut replacement ===
+String replaceUmlauts(String text) {
+  text.replace("ä", "ae");
+  text.replace("ö", "oe");
+  text.replace("ü", "ue");
+  text.replace("Ä", "Ae");
+  text.replace("Ö", "Oe");
+  text.replace("Ü", "Ue");
+  text.replace("ß", "ss");
+  return text;
 }
